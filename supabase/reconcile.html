@@ -904,9 +904,33 @@ function save() {
     badge.classList.add('show');
     setTimeout(() => badge.classList.remove('show'), 1500);
 
-    // Re-render comparison after save
-    await load();
+    // Refresh ONLY the comparison panel. Do NOT call load() — it would re-populate
+    // form fields and breakdown rows mid-typing, resetting the cursor and clobbering
+    // whatever the user is in the middle of entering.
+    await refreshComparisonOnly();
   }, 500);
+}
+
+// Lightweight refresh: re-fetch source data, recompute system totals, update
+// the compare panel. Never touches input fields or breakdown rows.
+async function refreshComparisonOnly() {
+  if (!currentWk) return;
+  const wk = currentWk;
+  const keys = [
+    'roster_global',
+    `roster_wk_${wk}`,
+    `roster_rates_${wk}`,
+    `roster_snapshot_${wk}`,
+    'jt2_global',
+    `jt2_wk_${wk}`,
+    `jt2_rate_${wk}`
+  ];
+  const { data, error } = await sb.from('roster_data').select('key, value').in('key', keys);
+  if (error) { console.error('Refresh error:', error); return; }
+  const map = {};
+  (data || []).forEach(r => { map[r.key] = r.value; });
+  const system = computeSystem(wk, map);
+  renderCompare(system);
 }
 
 
