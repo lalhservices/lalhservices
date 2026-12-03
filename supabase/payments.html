@@ -585,7 +585,10 @@ async function loadData() {
       const rate = parseFloat(rates[p.id] !== undefined ? rates[p.id] : (p.rate || 30));
       const wages = hrs * rate;
       const amt = wages + extras;
-      const isPaid = paidStatus[p.id] === 'paid' || paidStatus[p.id] === true;
+      // Handle both formats: legacy string "paid" OR new object {status: 'paid', paidDate, holdReason}
+      const rawPaid = paidStatus[p.id];
+      const isPaid = (rawPaid === 'paid') || (rawPaid === true) ||
+                     (rawPaid && typeof rawPaid === 'object' && rawPaid.status === 'paid');
       const isRunning = wk === CURRENT_WEEK;
       staffData[p.id].weeks.push({ wk, hrs, rate, wages, extras, amt, paid: isPaid, running: isRunning });
       // Current week counts as "running" — not owed, not paid — until Monday of next week
@@ -708,10 +711,28 @@ async function togglePaid(staffId, wk, markAsPaid) {
     // Fetch current paid status
     const { data: cur } = await sb.from('roster_data').select('value').eq('key', 'wages_paid_' + wk).maybeSingle();
     const paidStatus = cur ? JSON.parse(cur.value) : {};
+
+    // Normalize existing entry (may be legacy string or missing)
+    const existing = paidStatus[staffId];
+    const existingObj = typeof existing === 'string'
+      ? { status: existing, paidDate: null, holdReason: null }
+      : (existing || { status: 'pending', paidDate: null, holdReason: null });
+
     if (markAsPaid) {
-      paidStatus[staffId] = 'paid';
+      // Write full object format matching WAGES. Preserve existing paidDate if it
+      // already has one (user may have set it on WAGES side), otherwise stamp today.
+      const todayStr = (() => {
+        const d = new Date();
+        return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+      })();
+      paidStatus[staffId] = {
+        status: 'paid',
+        paidDate: existingObj.paidDate || todayStr,
+        holdReason: null
+      };
     } else {
-      delete paidStatus[staffId];
+      // Un-mark: set to pending object (NOT delete) so WAGES sees the right default
+      paidStatus[staffId] = { status: 'pending', paidDate: null, holdReason: null };
     }
     await sb.from('roster_data').upsert({
       key: 'wages_paid_' + wk,
