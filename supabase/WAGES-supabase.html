@@ -1940,10 +1940,33 @@ async function loadPayStatus() {
   } catch(e) { payStatus = {}; }
 }
 
+// Serialized save: only one save in flight at a time. If new clicks arrive while
+// a save is running, we remember that and re-save with the latest snapshot after.
+// This prevents concurrent upserts racing each other and losing paid-date updates.
+let _payStatusSaveInFlight = null;
+let _payStatusResaveRequested = false;
+
 async function savePayStatus() {
-  try {
-    await cloudSet(payStatusKey(), JSON.stringify(payStatus));
-  } catch(e) {}
+  if (_payStatusSaveInFlight) {
+    _payStatusResaveRequested = true;
+    return _payStatusSaveInFlight;
+  }
+  _payStatusSaveInFlight = (async () => {
+    _isSaving = true;
+    try {
+      do {
+        _payStatusResaveRequested = false;
+        const snapshot = JSON.stringify(payStatus);
+        await cloudSet(payStatusKey(), snapshot);
+      } while (_payStatusResaveRequested);
+    } catch(e) {
+      console.error('savePayStatus failed:', e);
+    } finally {
+      _isSaving = false;
+      _payStatusSaveInFlight = null;
+    }
+  })();
+  return _payStatusSaveInFlight;
 }
 
 // Format YYYY-MM-DD → "28 Nov 2026"
