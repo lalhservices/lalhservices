@@ -370,6 +370,8 @@
   .pay-badge.paid     { background: #e8f5ee; color: #2a7a56; border: 1.5px solid #5db882; }
   .pay-badge.hold     { background: #fde8e8; color: #c0362a; border: 1.5px solid #e07070; }
   .pay-badge.running  { background: #e8f0fb; color: #1e4a8c; border: 1.5px solid #5b86d9; position: relative; padding-right: 26px; }
+  .pay-badge.nil      { background: #f0f0f0; color: #999; border: 1.5px solid #d0d0d0; cursor: default; }
+  .pay-badge.nil:hover { filter: none; }
   .pay-badge.running::after {
     content: ''; position: absolute; top: 50%; right: 10px;
     width: 6px; height: 6px; border-radius: 50%;
@@ -1134,9 +1136,12 @@ function renderSummary() {
     const dw = DAYS.filter(d=>!S.schedule[pid]?.[d]?.off && entryHrs(S.schedule[pid]?.[d])>0).length;
     const payEntry = getPayEntry(pid);
     const rawStatus = payEntry.status;                    // stored: pending|paid|hold
-    const displayStatus = getDisplayStatus(rawStatus);    // shown: running|pending|paid|hold
     const paidDate = payEntry.paidDate;
     const holdReason = payEntry.holdReason || '';
+    // Nil state: zero work AND zero extras AND no explicit paid/hold set.
+    // Shows a grey non-clickable "– Nil" badge instead of Pending/Running.
+    const isNilWeek = (hrs === 0) && ((gt - wages) === 0) && (rawStatus === 'pending');
+    const displayStatus = isNilWeek ? 'nil' : getDisplayStatus(rawStatus);
     h += `<div class="summary-card" id="card_${pid}" style="border-top-color:${p.color}">
       <button class="share-card-btn" onclick="exportCardAsImage(${pid}, event)" title="Save as payslip image">📷</button>
       <div class="summary-name">${esc(p.name)}</div>
@@ -1151,7 +1156,7 @@ function renderSummary() {
       </div>
       <div class="summary-bars">${DAYS.map(d=>{const e=S.schedule[pid]?.[d]||{};const hh=entryHrs(e);return `<div class="summary-bar" style="background:${e.off?'var(--border2)':hh>0?p.color:'var(--border2)'}" title="${d}: ${e.off?'Off':hh>0?(fmt(hh)||'–'):'–'}"></div>`;}).join('')}</div>
       <div class="summary-meta">${dw} day${dw!==1?'s':''} · $${p.rate}/hr</div>
-      <button class="pay-badge ${displayStatus}" id="paybadge_${pid}" onclick="cyclePayStatus(${pid})">${getPayLabel(displayStatus)}</button>
+      <button class="pay-badge ${displayStatus}" id="paybadge_${pid}" ${isNilWeek ? 'disabled' : `onclick="cyclePayStatus(${pid})"`}>${getPayLabel(displayStatus)}</button>
       <div class="paid-date-line" id="paiddate_${pid}" style="display:${rawStatus==='paid' && paidDate ? 'block' : 'none'}">${rawStatus==='paid' && paidDate ? 'Paid ' + formatPaidDate(paidDate) : ''}</div>
       <div class="hold-reason-wrap" id="holdwrap_${pid}" style="display:${rawStatus==='hold' ? 'block' : 'none'}">
         <input type="text" class="hold-reason-input" id="holdreason_${pid}" placeholder="why hold?" value="${esc(holdReason)}" maxlength="80"
@@ -1170,12 +1175,16 @@ function renderSummary() {
 }
 
 function updateStatusCounter() {
-  let paid = 0, pending = 0, running = 0, hold = 0, totalAmt = 0;
+  let paid = 0, pending = 0, running = 0, hold = 0, nil = 0, totalAmt = 0;
   const current = isCurrentWeek();
   S.people.forEach(p => {
     const e = getPayEntry(p.id);
     const gt = grandTot(p.id);
+    const hrs = totalHrs(p.id);
+    const wg  = totalWages(p.id);
+    const isNil = (hrs === 0) && ((gt - wg) === 0) && (e.status === 'pending');
     totalAmt += gt;
+    if (isNil) { nil++; return; }
     if (e.status === 'paid') paid++;
     else if (e.status === 'hold') hold++;
     else if (current) running++;
@@ -1987,6 +1996,21 @@ function todayISO() {
 
 function cyclePayStatus(pid) {
   const cur = getPayEntry(pid);
+
+  // Repair case: if currently Paid but NO date recorded (legacy data or lost in a
+  // past race), just stamp today's date — don't cycle away. Next tap cycles normally.
+  if (cur.status === 'paid' && !cur.paidDate) {
+    payStatus[pid] = { status: 'paid', paidDate: todayISO(), holdReason: null };
+    const dateLine = document.getElementById('paiddate_' + pid);
+    if (dateLine) {
+      dateLine.textContent = 'Paid ' + formatPaidDate(todayISO());
+      dateLine.style.display = 'block';
+    }
+    savePayStatus();
+    showImgToast('✓ Date added');
+    return;
+  }
+
   const next = cur.status === 'pending' ? 'paid' : cur.status === 'paid' ? 'hold' : 'pending';
   // Build new entry
   if (next === 'paid') {
@@ -2040,6 +2064,7 @@ function getPayLabel(status) {
   if (status === 'paid') return '✓ Paid';
   if (status === 'hold') return '⚠ Hold';
   if (status === 'running') return '🔵 Running';
+  if (status === 'nil') return '– Nil';
   return '● Pending';
 }
 
